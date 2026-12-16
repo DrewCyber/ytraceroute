@@ -59,7 +59,7 @@ DEST: 308:62:45:62:: | 208:84:68:55:2f91:8484:8d60:2fca | <64 hex> | <hostname> 
       --parallelism N параллельных admin-запросов (4)
       --timeout SECS таймаут запроса (8; сервер режет debug_remote на 6)
       --deadline SECS общий лимит (90)
-      --nodeinfo     подтягивать nodeinfo каждого подтверждённого хопа
+      --nodeinfo     подтягивать и показывать весь nodeinfo источника и каждого хопа
       --no-prefetch  отключить префетч списков пиров
       --exact        всегда сканировать всех пиров (без hinted-оптимизации)
       --cache-ttl SECONDS  (90)  --no-cache  --cache-file PATH

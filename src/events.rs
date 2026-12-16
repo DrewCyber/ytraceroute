@@ -1,5 +1,6 @@
 //! Event model shared by all renderers (stream / JSON / TUI).
 
+use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
@@ -46,6 +47,9 @@ impl Dir {
         }
     }
 }
+
+/// Complete key/value object returned by getNodeInfo for one node.
+pub type NodeInfoMap = BTreeMap<String, serde_json::Value>;
 
 /// One row of the speculative tree route (via root / LCA).
 #[derive(Debug, Clone, Serialize)]
@@ -148,12 +152,15 @@ pub enum Event {
         #[serde(serialize_with = "dur_ms::serialize")]
         elapsed: Duration,
     },
-    /// Optional nodeinfo attached to a hop (--nodeinfo).
+    /// Optional nodeinfo attached to a source or hop (--nodeinfo).
     NodeInfoAttached {
         dir: Dir,
         key: Key,
         build_name: Option<String>,
         build_version: Option<String>,
+        hostname: Option<String>,
+        /// All returned keys, including the named compatibility fields above.
+        nodeinfo: NodeInfoMap,
     },
     /// Everything finished; cache was saved.
     Finished {

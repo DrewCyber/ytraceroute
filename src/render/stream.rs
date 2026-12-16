@@ -321,13 +321,25 @@ pub async fn run(mut rx: EventRx, verbose: bool) -> i32 {
                 key,
                 build_name,
                 build_version,
+                hostname,
+                nodeinfo,
                 ..
-            } => c.dim(&format!(
-                "  ℹ {} = {} {}",
-                short(key),
-                build_name.as_deref().unwrap_or("?"),
-                build_version.as_deref().unwrap_or("?")
-            )),
+            } => {
+                let mut line = format!(
+                    "  ℹ {} = {} {}{}",
+                    short(key),
+                    build_name.as_deref().unwrap_or("?"),
+                    build_version.as_deref().unwrap_or("?"),
+                    hostname
+                        .as_deref()
+                        .map(|hostname| format!(" ({hostname})"))
+                        .unwrap_or_default()
+                );
+                for extra in crate::render::nodeinfo_extras(nodeinfo) {
+                    line.push_str(&format!("\n  ↳ {extra}"));
+                }
+                c.dim(&line)
+            }
             Event::Finished {
                 elapsed,
                 saved_nodes,
