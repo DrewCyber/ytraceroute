@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::admin::AdminClient;
-use crate::events::{Dir, Event, EventTx};
+use crate::events::{Dir, Event, EventTx, NodeInfoMap};
 use crate::model::NodeCache;
 use crate::publicpeers::PublicPeers;
 use crate::routing::{candidates, classify, hop_trust, select_next, TrustLevel};
@@ -28,7 +28,7 @@ pub struct WalkParams {
     /// Costs (ms) of our own links, from local getPeers; used for hop 1.
     pub self_link_costs: HashMap<Key, u64>,
     pub prefetch: bool,
-    /// Fetch nodeinfo for the source and each confirmed hop (--nodeinfo).
+    /// Fetch and display all nodeinfo for the source and each confirmed hop (--nodeinfo).
     pub fetch_nodeinfo: bool,
     /// Never skip the bulk peer scan even when hinted probes already found
     /// a candidate (--exact).
@@ -37,19 +37,35 @@ pub struct WalkParams {
     pub relearn_budget: u32,
 }
 
-/// Extract displayed fields from a getNodeInfo response envelope
-/// ({ "<key hex>": { ...nodeinfo... } }).
-fn nodeinfo_strings(
-    v: &serde_json::Value,
-) -> (Option<String>, Option<String>, Option<String>) {
-    let inner = v.as_object().and_then(|m| m.values().next());
+struct ParsedNodeInfo {
+    build_name: Option<String>,
+    build_version: Option<String>,
+    hostname: Option<String>,
+    all: NodeInfoMap,
+}
+
+/// Extract named display fields and preserve every key from a getNodeInfo
+/// response envelope ({ "<key hex>": { ...nodeinfo... } }).
+fn parse_nodeinfo(v: &serde_json::Value) -> ParsedNodeInfo {
+    let inner = v
+        .as_object()
+        .and_then(|m| m.values().next())
+        .and_then(serde_json::Value::as_object);
     let get = |f: &str| {
         inner
             .and_then(|i| i.get(f))
             .and_then(|x| x.as_str())
             .map(str::to_string)
     };
-    (get("buildname"), get("buildversion"), get("hostname"))
+    let all = inner
+        .map(|i| i.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    ParsedNodeInfo {
+        build_name: get("buildname"),
+        build_version: get("buildversion"),
+        hostname: get("hostname"),
+        all,
+    }
 }
 
 pub struct WalkCtx {
@@ -82,14 +98,15 @@ fn fetch_nodeinfo(ctx: &Arc<WalkCtx>, key: Key) {
     let dir = ctx.params.dir;
     tokio::spawn(async move {
         if let Ok(v) = admin.get_node_info(&key).await {
-            let (bn, bv, hostname) = nodeinfo_strings(&v);
+            let info = parse_nodeinfo(&v);
             let _ = events
                 .send(Event::NodeInfoAttached {
                     dir,
                     key,
-                    build_name: bn,
-                    build_version: bv,
-                    hostname,
+                    build_name: info.build_name,
+                    build_version: info.build_version,
+                    hostname: info.hostname,
+                    nodeinfo: info.all,
                 })
                 .await;
         }
@@ -647,31 +664,35 @@ async fn emit_verdict(ctx: &WalkCtx, trust: &TrustTally, delivered: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::nodeinfo_strings;
+    use super::parse_nodeinfo;
+    use serde_json::json;
 
     #[test]
-    fn extracts_displayed_nodeinfo_strings() {
-        let response = serde_json::json!({
+    fn extracts_named_fields_and_preserves_all_nodeinfo() {
+        let response = json!({
             "0123456789abcdef": {
                 "buildname": "yggdrasil",
                 "buildversion": "0.5.12",
-                "hostname": "edge.example.net"
+                "hostname": "edge.example.net",
+                "location": "Yerevan",
+                "public": true,
+                "metadata": { "rack": 3 }
             }
         });
 
-        assert_eq!(
-            nodeinfo_strings(&response),
-            (
-                Some("yggdrasil".into()),
-                Some("0.5.12".into()),
-                Some("edge.example.net".into())
-            )
-        );
+        let info = parse_nodeinfo(&response);
+        assert_eq!(info.build_name.as_deref(), Some("yggdrasil"));
+        assert_eq!(info.build_version.as_deref(), Some("0.5.12"));
+        assert_eq!(info.hostname.as_deref(), Some("edge.example.net"));
+        assert_eq!(info.all.len(), 6);
+        assert_eq!(info.all.get("location"), Some(&json!("Yerevan")));
+        assert_eq!(info.all.get("public"), Some(&json!(true)));
+        assert_eq!(info.all.get("metadata"), Some(&json!({ "rack": 3 })));
     }
 
     #[test]
-    fn hostname_is_optional() {
-        let response = serde_json::json!({
+    fn hostname_is_optional_but_remains_in_full_nodeinfo() {
+        let response = json!({
             "0123456789abcdef": {
                 "buildname": "yggdrasil",
                 "buildversion": "0.5.12",
@@ -679,6 +700,8 @@ mod tests {
             }
         });
 
-        assert_eq!(nodeinfo_strings(&response).2, None);
+        let info = parse_nodeinfo(&response);
+        assert_eq!(info.hostname, None);
+        assert_eq!(info.all.get("hostname"), Some(&json!(null)));
     }
 }

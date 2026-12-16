@@ -59,7 +59,7 @@ DEST: 308:62:45:62:: | 208:84:68:55:2f91:8484:8d60:2fca | <64 hex> | self
       --parallelism N concurrent admin requests (4)
       --timeout SECS  per-request timeout (8; the server caps debug_remote at 6)
       --deadline SECS overall limit (90)
-      --nodeinfo      fetch build name/version and hostname for the source and each hop
+      --nodeinfo      fetch and display all nodeinfo for the source and each hop
       --no-prefetch   disable peer-list prefetching
       --exact         always scan every peer (no hinted optimization)
       --cache-ttl SECONDS  (90)  --no-cache  --cache-file PATH

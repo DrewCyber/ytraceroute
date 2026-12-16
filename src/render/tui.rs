@@ -22,11 +22,33 @@ use ratatui::Terminal;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::events::{Dir, Event, EventRx, SpecHop};
+use crate::events::{Dir, Event, EventRx, NodeInfoMap, SpecHop};
 use crate::opts::Opts;
 use crate::routing::HopKind;
 use crate::render::{fmt_coords, fmt_dur};
 use crate::ygg::{addr_for_key, tree_dist, Coords, Key};
+
+#[derive(Clone)]
+struct DisplayNodeInfo {
+    build_name: String,
+    build_version: String,
+    hostname: Option<String>,
+    all: NodeInfoMap,
+}
+
+impl DisplayNodeInfo {
+    fn summary(&self) -> String {
+        let hostname = self
+            .hostname
+            .as_deref()
+            .map(|hostname| format!(" ({hostname})"))
+            .unwrap_or_default();
+        format!(
+            "  ℹ {} {}{hostname}",
+            self.build_name, self.build_version
+        )
+    }
+}
 
 #[derive(Clone)]
 struct HopRow {
@@ -37,7 +59,7 @@ struct HopRow {
     d_before: u64,
     d_after: u64,
     rtt: Option<Duration>,
-    nodeinfo: Option<(String, String, Option<String>)>,
+    nodeinfo: Option<DisplayNodeInfo>,
     trust: crate::routing::TrustLevel,
     trust_notes: Vec<String>,
     public_ip: Option<String>,
@@ -48,7 +70,7 @@ struct DirState {
     /// Row 0: the node the simulated packet starts from.
     start: Option<(String, Coords, String)>,
     start_key: Option<Key>,
-    start_nodeinfo: Option<(String, String, Option<String>)>,
+    start_nodeinfo: Option<DisplayNodeInfo>,
     spec: Vec<SpecHop>,
     hops: Vec<HopRow>,
     notes: Vec<String>,
@@ -108,12 +130,14 @@ struct TuiState {
     focus: Dir,
     single_pane: bool,
     show_details: bool,
+    nodeinfo_enabled: bool,
+    show_extra_nodeinfo: bool,
     scroll_fwd: u16,
     scroll_rev: u16,
 }
 
 impl TuiState {
-    fn new() -> Self {
+    fn new(nodeinfo_enabled: bool) -> Self {
         TuiState {
             started: Instant::now(),
             banner: None,
@@ -125,6 +149,8 @@ impl TuiState {
             focus: Dir::Forward,
             single_pane: false,
             show_details: false,
+            nodeinfo_enabled,
+            show_extra_nodeinfo: false,
             scroll_fwd: 0,
             scroll_rev: 0,
         }
@@ -230,15 +256,17 @@ impl TuiState {
                     build_name,
                     build_version,
                     hostname,
+                    nodeinfo,
                     ..
                 } = &ev
                 {
                     let st = self.dir_mut(*dir);
-                    let info = (
-                        build_name.clone().unwrap_or_default(),
-                        build_version.clone().unwrap_or_default(),
-                        hostname.clone(),
-                    );
+                    let info = DisplayNodeInfo {
+                        build_name: build_name.clone().unwrap_or_default(),
+                        build_version: build_version.clone().unwrap_or_default(),
+                        hostname: hostname.clone(),
+                        all: nodeinfo.clone(),
+                    };
                     if st.start_key == Some(*key) {
                         st.start_nodeinfo = Some(info);
                     } else if let Some(h) = st.hops.iter_mut().find(|h| h.key == *key) {
@@ -297,7 +325,16 @@ fn fmt_coords_cols(c: &[u64], w: &[usize]) -> String {
     format!("[{inner}]")
 }
 
-fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
+fn push_nodeinfo_extra_lines(lines: &mut Vec<Line<'static>>, info: &DisplayNodeInfo) {
+    for extra in crate::render::nodeinfo_extras(&info.all) {
+        lines.push(Line::from(Span::styled(
+            format!("   ↳ {extra}"),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+}
+
+fn hop_lines(st: &DirState, detail: bool, show_extra_nodeinfo: bool) -> Vec<Line<'static>> {
     // Column widths across every row type so the tree depth lines up.
     let mut all: Vec<&Coords> = Vec::new();
     if let Some((_, c, _)) = &st.start {
@@ -345,17 +382,16 @@ fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
             ),
             Span::styled(format!(" {label}"), Style::default().fg(Color::DarkGray)),
         ];
-        if let Some((bn, bv, hostname)) = &st.start_nodeinfo {
-            let hostname = hostname
-                .as_deref()
-                .map(|hostname| format!(" ({hostname})"))
-                .unwrap_or_default();
+        if let Some(info) = &st.start_nodeinfo {
             spans.push(Span::styled(
-                format!("  ℹ {bn} {bv}{hostname}"),
+                info.summary(),
                 Style::default().fg(Color::DarkGray),
             ));
         }
         lines.push(Line::from(spans));
+        if show_extra_nodeinfo && let Some(info) = &st.start_nodeinfo {
+            push_nodeinfo_extra_lines(&mut lines, info);
+        }
     }
     for h in &st.hops {
         // Distance change sits in the same column as the you/dest label;
@@ -408,17 +444,16 @@ fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
                 Style::default().fg(Color::DarkGray),
             ));
         }
-        if let Some((bn, bv, hostname)) = &h.nodeinfo {
-            let hostname = hostname
-                .as_deref()
-                .map(|hostname| format!(" ({hostname})"))
-                .unwrap_or_default();
+        if let Some(info) = &h.nodeinfo {
             spans.push(Span::styled(
-                format!("  ℹ {bn} {bv}{hostname}"),
+                info.summary(),
                 Style::default().fg(Color::DarkGray),
             ));
         }
         lines.push(Line::from(spans));
+        if show_extra_nodeinfo && let Some(info) = &h.nodeinfo {
+            push_nodeinfo_extra_lines(&mut lines, info);
+        }
         // A known public node: its public endpoint on the next line.
         if let Some(ip) = &h.public_ip {
             lines.push(Line::from(Span::styled(
@@ -493,7 +528,7 @@ pub async fn run(
     mut cancel: CancellationToken,
 ) -> i32 {
     let mut terminal = setup_terminal().expect("terminal setup");
-    let mut state = TuiState::new();
+    let mut state = TuiState::new(opts.nodeinfo);
     let (key_tx, mut key_rx) = mpsc::channel::<KeyEvent>(16);
     std::thread::spawn(move || -> Result<()> {
         loop {
@@ -536,7 +571,7 @@ pub async fn run(
                             // is aborted — then bootstrap a fresh run.
                             cancel.cancel();
                             abort.abort();
-                            state = TuiState::new();
+                            state = TuiState::new(opts.nodeinfo);
                             state.warnings.push("retry: stopping the current trace…".into());
                             let _ = terminal.draw(|f| draw(f, &state));
                             match crate::app::App::bootstrap(&opts).await {
@@ -564,6 +599,9 @@ pub async fn run(
                         }
                         (KeyCode::Char('d'), _) => {
                             state.show_details = !state.show_details;
+                        }
+                        (KeyCode::Char('i'), _) if state.nodeinfo_enabled => {
+                            state.show_extra_nodeinfo = !state.show_extra_nodeinfo;
                         }
                         (KeyCode::Down, _) => {
                             if state.focus == Dir::Forward { state.scroll_fwd = state.scroll_fwd.saturating_add(1); }
@@ -714,7 +752,7 @@ fn draw(f: &mut ratatui::Frame, state: &TuiState) {
                 Span::styled(dir_block_title(dir, st, &dest_input, state.focus == dir), Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD))
             ),
         };
-        let mut lines = hop_lines(st, state.show_details);
+        let mut lines = hop_lines(st, state.show_details, state.show_extra_nodeinfo);
         if let Some(s) = &st.status {
             lines.push(Line::from(Span::styled(
                 format!("… {s}"),
@@ -755,7 +793,10 @@ fn draw(f: &mut ratatui::Frame, state: &TuiState) {
             Style::default().fg(Color::DarkGray),
         ),
         Span::styled(
-            "  tab:focus  v:single-pane  d:details  r:retry  ↑↓:scroll  q:quit",
+            format!(
+                "  tab:focus  v:single-pane  d:details{}  r:retry  ↑↓:scroll  q:quit",
+                if state.nodeinfo_enabled { "  i:info" } else { "" }
+            ),
             Style::default().fg(Color::DarkGray),
         ),
         if let Some((_, saved, Some(path))) = &state.finished {
