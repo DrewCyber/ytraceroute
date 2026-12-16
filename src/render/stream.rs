@@ -321,12 +321,17 @@ pub async fn run(mut rx: EventRx, verbose: bool) -> i32 {
                 key,
                 build_name,
                 build_version,
+                hostname,
                 ..
             } => c.dim(&format!(
-                "  ℹ {} = {} {}",
+                "  ℹ {} = {} {}{}",
                 short(key),
                 build_name.as_deref().unwrap_or("?"),
-                build_version.as_deref().unwrap_or("?")
+                build_version.as_deref().unwrap_or("?"),
+                hostname
+                    .as_deref()
+                    .map(|hostname| format!(" ({hostname})"))
+                    .unwrap_or_default()
             )),
             Event::Finished {
                 elapsed,

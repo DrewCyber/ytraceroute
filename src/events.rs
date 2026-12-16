@@ -148,12 +148,13 @@ pub enum Event {
         #[serde(serialize_with = "dur_ms::serialize")]
         elapsed: Duration,
     },
-    /// Optional nodeinfo attached to a hop (--nodeinfo).
+    /// Optional nodeinfo attached to a source or hop (--nodeinfo).
     NodeInfoAttached {
         dir: Dir,
         key: Key,
         build_name: Option<String>,
         build_version: Option<String>,
+        hostname: Option<String>,
     },
     /// Everything finished; cache was saved.
     Finished {

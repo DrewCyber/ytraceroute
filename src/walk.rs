@@ -28,7 +28,7 @@ pub struct WalkParams {
     /// Costs (ms) of our own links, from local getPeers; used for hop 1.
     pub self_link_costs: HashMap<Key, u64>,
     pub prefetch: bool,
-    /// Fetch nodeinfo for each confirmed hop (--nodeinfo).
+    /// Fetch nodeinfo for the source and each confirmed hop (--nodeinfo).
     pub fetch_nodeinfo: bool,
     /// Never skip the bulk peer scan even when hinted probes already found
     /// a candidate (--exact).
@@ -37,9 +37,11 @@ pub struct WalkParams {
     pub relearn_budget: u32,
 }
 
-/// Extract build name/version from a getNodeInfo response envelope
+/// Extract displayed fields from a getNodeInfo response envelope
 /// ({ "<key hex>": { ...nodeinfo... } }).
-fn nodeinfo_strings(v: &serde_json::Value) -> (Option<String>, Option<String>) {
+fn nodeinfo_strings(
+    v: &serde_json::Value,
+) -> (Option<String>, Option<String>, Option<String>) {
     let inner = v.as_object().and_then(|m| m.values().next());
     let get = |f: &str| {
         inner
@@ -47,7 +49,7 @@ fn nodeinfo_strings(v: &serde_json::Value) -> (Option<String>, Option<String>) {
             .and_then(|x| x.as_str())
             .map(str::to_string)
     };
-    (get("buildname"), get("buildversion"))
+    (get("buildname"), get("buildversion"), get("hostname"))
 }
 
 pub struct WalkCtx {
@@ -71,6 +73,29 @@ fn prefetch_peers(ctx: &Arc<WalkCtx>, key: Key) {
     });
 }
 
+fn fetch_nodeinfo(ctx: &Arc<WalkCtx>, key: Key) {
+    if !ctx.params.fetch_nodeinfo {
+        return;
+    }
+    let admin = ctx.admin.clone();
+    let events = ctx.events.clone();
+    let dir = ctx.params.dir;
+    tokio::spawn(async move {
+        if let Ok(v) = admin.get_node_info(&key).await {
+            let (bn, bv, hostname) = nodeinfo_strings(&v);
+            let _ = events
+                .send(Event::NodeInfoAttached {
+                    dir,
+                    key,
+                    build_name: bn,
+                    build_version: bv,
+                    hostname,
+                })
+                .await;
+        }
+    });
+}
+
 pub async fn walk(ctx: Arc<WalkCtx>) {
     let p = &ctx.params;
     let started = Instant::now();
@@ -78,6 +103,8 @@ pub async fn walk(ctx: Arc<WalkCtx>) {
     let mut watermark = u64::MAX;
     let mut n: usize = 0;
     let mut trust = TrustTally::default();
+
+    fetch_nodeinfo(&ctx, p.start);
 
     loop {
         if ctx.cancel.is_cancelled() || Instant::now() >= p.deadline {
@@ -459,25 +486,7 @@ pub async fn walk(ctx: Arc<WalkCtx>) {
                 .await;
         }
 
-        if ctx.params.fetch_nodeinfo && next.key != p.target {
-            let admin = ctx.admin.clone();
-            let events = ctx.events.clone();
-            let k = next.key;
-            let dir = p.dir;
-            tokio::spawn(async move {
-                if let Ok(v) = admin.get_node_info(&k).await {
-                    let (bn, bv) = nodeinfo_strings(&v);
-                    let _ = events
-                        .send(Event::NodeInfoAttached {
-                            dir,
-                            key: k,
-                            build_name: bn,
-                            build_version: bv,
-                        })
-                        .await;
-                }
-            });
-        }
+        fetch_nodeinfo(&ctx, next.key);
 
         watermark = d_self;
         cur = next.key;
@@ -634,4 +643,42 @@ async fn emit_verdict(ctx: &WalkCtx, trust: &TrustTally, delivered: bool) {
             notes: trust.summarized_notes(),
         })
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nodeinfo_strings;
+
+    #[test]
+    fn extracts_displayed_nodeinfo_strings() {
+        let response = serde_json::json!({
+            "0123456789abcdef": {
+                "buildname": "yggdrasil",
+                "buildversion": "0.5.12",
+                "hostname": "edge.example.net"
+            }
+        });
+
+        assert_eq!(
+            nodeinfo_strings(&response),
+            (
+                Some("yggdrasil".into()),
+                Some("0.5.12".into()),
+                Some("edge.example.net".into())
+            )
+        );
+    }
+
+    #[test]
+    fn hostname_is_optional() {
+        let response = serde_json::json!({
+            "0123456789abcdef": {
+                "buildname": "yggdrasil",
+                "buildversion": "0.5.12",
+                "hostname": null
+            }
+        });
+
+        assert_eq!(nodeinfo_strings(&response).2, None);
+    }
 }

@@ -37,7 +37,7 @@ struct HopRow {
     d_before: u64,
     d_after: u64,
     rtt: Option<Duration>,
-    nodeinfo: Option<(String, String)>,
+    nodeinfo: Option<(String, String, Option<String>)>,
     trust: crate::routing::TrustLevel,
     trust_notes: Vec<String>,
     public_ip: Option<String>,
@@ -47,6 +47,8 @@ struct HopRow {
 struct DirState {
     /// Row 0: the node the simulated packet starts from.
     start: Option<(String, Coords, String)>,
+    start_key: Option<Key>,
+    start_nodeinfo: Option<(String, String, Option<String>)>,
     spec: Vec<SpecHop>,
     hops: Vec<HopRow>,
     notes: Vec<String>,
@@ -142,6 +144,8 @@ impl TuiState {
                 self_coords,
                 dest_address,
                 self_address,
+                self_key,
+                dest_key,
                 ..
             } => {
                 self.banner = Some(Box::new(ev.clone()));
@@ -150,11 +154,13 @@ impl TuiState {
                     self_coords.clone(),
                     "you".into(),
                 ));
+                self.fwd.start_key = Some(*self_key);
                 self.rev.start = Some((
                     dest_address.to_string(),
                     dest_coords.clone(),
                     "dest".into(),
                 ));
+                self.rev.start_key = Some(*dest_key);
                 self.fwd.target_coords = Some(dest_coords.clone());
                 self.rev.target_coords = Some(self_coords.clone());
             }
@@ -223,15 +229,20 @@ impl TuiState {
                 if let Event::NodeInfoAttached {
                     build_name,
                     build_version,
+                    hostname,
                     ..
                 } = &ev
                 {
                     let st = self.dir_mut(*dir);
-                    if let Some(h) = st.hops.iter_mut().find(|h| h.key == *key) {
-                        h.nodeinfo = Some((
-                            build_name.clone().unwrap_or_default(),
-                            build_version.clone().unwrap_or_default(),
-                        ));
+                    let info = (
+                        build_name.clone().unwrap_or_default(),
+                        build_version.clone().unwrap_or_default(),
+                        hostname.clone(),
+                    );
+                    if st.start_key == Some(*key) {
+                        st.start_nodeinfo = Some(info);
+                    } else if let Some(h) = st.hops.iter_mut().find(|h| h.key == *key) {
+                        h.nodeinfo = Some(info);
                     }
                 }
             }
@@ -322,7 +333,7 @@ fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     // Row 0: the starting node.
     if let Some((addr, c, label)) = &st.start {
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 format!("{:>2} ", 0),
                 Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
@@ -333,7 +344,18 @@ fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
                 Style::default().fg(Color::DarkGray),
             ),
             Span::styled(format!(" {label}"), Style::default().fg(Color::DarkGray)),
-        ]));
+        ];
+        if let Some((bn, bv, hostname)) = &st.start_nodeinfo {
+            let hostname = hostname
+                .as_deref()
+                .map(|hostname| format!(" ({hostname})"))
+                .unwrap_or_default();
+            spans.push(Span::styled(
+                format!("  ℹ {bn} {bv}{hostname}"),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        lines.push(Line::from(spans));
     }
     for h in &st.hops {
         // Distance change sits in the same column as the you/dest label;
@@ -386,8 +408,15 @@ fn hop_lines(st: &DirState, detail: bool) -> Vec<Line<'static>> {
                 Style::default().fg(Color::DarkGray),
             ));
         }
-        if let Some((bn, bv)) = &h.nodeinfo {
-            spans.push(Span::styled(format!("  ℹ {bn} {bv}"), Style::default().fg(Color::DarkGray)));
+        if let Some((bn, bv, hostname)) = &h.nodeinfo {
+            let hostname = hostname
+                .as_deref()
+                .map(|hostname| format!(" ({hostname})"))
+                .unwrap_or_default();
+            spans.push(Span::styled(
+                format!("  ℹ {bn} {bv}{hostname}"),
+                Style::default().fg(Color::DarkGray),
+            ));
         }
         lines.push(Line::from(spans));
         // A known public node: its public endpoint on the next line.

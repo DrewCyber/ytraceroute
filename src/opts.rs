@@ -52,7 +52,7 @@ pub struct Opts {
     #[arg(long)]
     pub json: bool,
 
-    /// Fetch nodeinfo for each confirmed hop
+    /// Fetch nodeinfo for the source and each confirmed hop
     #[arg(long)]
     pub nodeinfo: bool,
 
